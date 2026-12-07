@@ -380,40 +380,8 @@ function setPageLang(code) {
 function isTestName(v) { return String(v || "").trim().toLowerCase() === "test"; }
 function isTestLecture(l) { return !!l && (isTestName(l.subject) || isTestName(l.block)); }
 
-/* ---------------- Location check (flag only, never blocks) ---------------- */
-const GEO_RADIUS_M = 150;
-
-function getPos(timeoutMs, maxAgeMs) {
-  return new Promise(resolve => {
-    if (!navigator.geolocation) { resolve(null); return; }
-    navigator.geolocation.getCurrentPosition(
-      p => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
-      () => resolve(null),
-      { enableHighAccuracy: true, timeout: timeoutMs || 8000, maximumAge: maxAgeMs == null ? 60000 : maxAgeMs }
-    );
-  });
-}
-function distM(a, b) {
-  const R = 6371000, rad = x => x * Math.PI / 180;
-  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
-// ref = the leader's spot, me = the student's phone. Phone GPS indoors is
-// loose, so each side's own accuracy is added to the allowed distance.
-function geoVerdict(ref, me) {
-  if (!ref || ref.lat == null) return { geo: "none" };
-  if (!me) return { geo: "denied" };
-  const d = Math.round(distM(ref, me));
-  const slack = Math.min(ref.acc || 0, 200) + Math.min(me.acc || 0, 200);
-  return { geo: d > GEO_RADIUS_M + slack ? "far" : "ok", distance: d };
-}
-function geoPill(s) {
-  const st = "color:var(--warn); border-color:var(--warn);";
-  if (s.geo === "far") return `<span class="pill" style="${st}">far, ${s.distance} m</span>`;
-  if (s.geo === "denied") return `<span class="pill" style="${st}">location off</span>`;
-  return "";
-}
+/* ---------------- (Location check removed) ---------------- */
+function geoPill() { return ""; } // location checking has been removed
 function geoLabel(g) { return g === "ok" ? "OK" : g === "far" ? "Far" : g === "denied" ? "Off" : ""; }
 
 function escapeHtml(s) {
@@ -559,7 +527,6 @@ function renderScan() {
     if (!codeRaw || !sidRaw) { showMsg("err", tr("needBoth")); return; }
     // On weak wifi, tell them it's still going instead of leaving a blank box.
     slowT = setTimeout(() => { result.innerHTML = `<p class="status info">${escapeHtml(tr("slow"))}</p>`; }, 7000);
-    const geoPromise = getPos(8000, 10000); // asked for right away so it runs while the checks below happen
 
     const user = auth.currentUser;
     if (!user) { showMsg("err", tr("offline")); return; }
@@ -623,9 +590,7 @@ function renderScan() {
 
     try {
       const batch = db.batch();
-      const gv = geoVerdict({ lat: active.lat, lng: active.lng, acc: active.acc }, await geoPromise);
-      const attData = { studentId: sidRaw, name, lectureId, timestamp: now, geo: gv.geo };
-      if (gv.distance != null) attData.distance = gv.distance;
+      const attData = { studentId: sidRaw, name, lectureId, timestamp: now };
       batch.set(db.collection("attendance").doc(attId), attData);
       if (slots.mine < 0) batch.set(lockRefs[slots.free < 0 ? 0 : slots.free], { lectureId, studentId: sidRaw, uid: user.uid, timestamp: now });
       await batch.commit();
@@ -902,7 +867,6 @@ async function renderRunTab() {
       <div class="card" id="qrCard" style="display:none;">
         <div class="big-code" id="bigCode">······</div>
         <p class="muted-small" id="tickInfo" style="text-align:center; margin-top:10px;"></p>
-        <p class="muted-small" id="geoInfo" style="text-align:center; margin-top:2px;"></p>
         <div id="qr-box" style="margin-top:14px;"><div id="qrcode"></div></div>
       </div>
 
@@ -1097,16 +1061,7 @@ const Music = (() => {
 function beginLiveSession(lectureId, subject, title) {
   currentLectureId = lectureId;
 
-  // Where this lecture is happening, taken from this laptop. Students'
-  // check-ins are compared against it and flagged if they're far away.
   liveGeo = null;
-  const gi = document.getElementById("geoInfo");
-  if (gi) gi.textContent = "Getting your location…";
-  getPos(10000).then(g => {
-    liveGeo = g;
-    if (gi) gi.textContent = g ? "Location on" : "Location off, distance won't be checked";
-    if (g) db.collection("activeCodes").doc(lectureId).set({ lat: g.lat, lng: g.lng, acc: g.acc }, { merge: true }).catch(() => {});
-  });
 
   document.getElementById("qrCard").style.display = "block";
   document.getElementById("countCard").style.display = "block";
@@ -1980,7 +1935,6 @@ async function showAttendanceInline(panel, lectureId, title) {
   presentList.sort((a, b) => a.name.localeCompare(b.name));
   absentList.sort((a, b) => a.name.localeCompare(b.name));
   const leftCount = presentList.filter(s => leftIds.has(s.id)).length;
-  const flaggedCount = presentList.filter(s => s.geo === "far" || s.geo === "denied").length;
 
   const isLeader = currentRole === "leader";
   const presentRows = presentList.length
@@ -1998,7 +1952,7 @@ async function showAttendanceInline(panel, lectureId, title) {
     : `<p class="muted-small">No one checked in.</p>`;
 
   panel.innerHTML = `
-    <p class="sub">${presentList.length} here, ${absentList.length} absent${leftCount ? ", " + leftCount + " left early" : ""}${flaggedCount ? ", " + flaggedCount + " location flagged" : ""}</p>
+    <p class="sub">${presentList.length} here, ${absentList.length} absent${leftCount ? ", " + leftCount + " left early" : ""}</p>
     <div style="display:flex; gap:8px; flex-wrap:wrap; margin:8px 0 4px;">
       <button class="small secondary" data-print="all">Print sheet</button>
       <button class="small ghost" data-print="absent">Print absentees only</button>
