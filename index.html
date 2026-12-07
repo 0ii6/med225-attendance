@@ -107,6 +107,8 @@
   .bar > div { height: 100%; background: var(--accent); }
   .scroll-box { max-height: 320px; overflow-y: auto; margin: 10px 0; }
   #netBanner { position: fixed; top: 0; left: 0; right: 0; z-index: 50; background: var(--warn); color: #1d1500; text-align: center; font-size: 13px; padding: 7px 12px; display: none; }
+  #nameToast { position: fixed; left: 50%; bottom: 34px; transform: translate(-50%, 20px); z-index: 60; max-width: 92vw; padding: 16px 30px; border-radius: 16px; background: var(--accent); color: var(--accent-ink); font-family: 'Fraunces', Georgia, serif; font-size: 28px; font-weight: 600; text-align: center; box-shadow: 0 10px 30px rgba(30,15,60,0.4); opacity: 0; pointer-events: none; transition: opacity .25s, transform .25s; }
+  #nameToast.show { opacity: 1; transform: translate(-50%, 0); }
   #printSheet { display: none; }
   @media print {
     html, body { background: #fff !important; color: #000 !important; display: block !important; padding: 0 !important; min-height: 0 !important; }
@@ -831,6 +833,7 @@ function renderDashboard() {
   if (testingBtn) testingBtn.onclick = () => switchTab("testing");
 
   document.getElementById("logoutBtn").onclick = async () => {
+    Music.stop();
     if (runTimer) clearInterval(runTimer);
     if (countdownTimer) clearInterval(countdownTimer);
     if (runUnsub) runUnsub();
@@ -908,6 +911,7 @@ async function renderRunTab() {
         <div class="count" id="countNum">0</div>
         <div class="count-label">checked in</div>
         <button id="viewAttBtn" class="secondary" style="margin-top:14px;">See who's here</button>
+        <button id="musicBtn" class="ghost" style="margin-top:10px;">Mute music</button>
       </div>
     </div>
 
@@ -973,6 +977,7 @@ async function renderRunTab() {
     if (runUnsub) runUnsub();
     if (attendanceUnsub) attendanceUnsub();
     localStorage.removeItem(ACTIVE_LECTURE_KEY);
+    Music.stop();
     renderRunTab();
   };
 
@@ -1006,6 +1011,88 @@ async function renderRunTab() {
     beginLiveSession(active.lectureId, active.subject, active.title);
   }
 }
+
+/* Soft elevator-style music, played while a lecture is open. It's made live
+   in the browser (no audio file, nothing to download), and the mute choice is
+   remembered on this device. */
+const Music = (() => {
+  const MUTE_KEY = "music_muted_v1";
+  const BEAT = 60 / 84;
+  const N = m => 440 * Math.pow(2, (m - 69) / 12);
+  const CHORDS = [
+    { root: 48, tones: [60, 64, 67, 71] },  // C major 7
+    { root: 45, tones: [57, 60, 64, 67] },  // A minor 7
+    { root: 50, tones: [62, 65, 69, 72] },  // D minor 7
+    { root: 43, tones: [59, 62, 65, 67] }   // G 7
+  ];
+  function note(ctx, dest, type, freq, t, dur, vol, attack) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(dest);
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+  function bar(ctx, dest, t, i) {
+    const c = CHORDS[i % CHORDS.length];
+    c.tones.forEach(m => note(ctx, dest, "triangle", N(m), t, BEAT * 4, 0.05, 0.4));
+    note(ctx, dest, "sine", N(c.root), t, BEAT * 1.8, 0.16, 0.02);
+    note(ctx, dest, "sine", N(c.root), t + BEAT * 2, BEAT * 1.8, 0.13, 0.02);
+    const pattern = [0, 2, 1, 3, 2, 1, 3, 2];
+    for (let k = 0; k < 8; k++) {
+      if (Math.random() < 0.18) continue;
+      note(ctx, dest, "sine", N(c.tones[pattern[k]] + 12), t + k * BEAT / 2, BEAT * 0.9, 0.07, 0.01);
+    }
+  }
+  let ctx = null, lp = null, timer = null, nextT = 0, barI = 0, btn = null;
+  const isMuted = () => { try { return localStorage.getItem(MUTE_KEY) === "1"; } catch (e) { return false; } };
+  const setMuted = m => { try { localStorage.setItem(MUTE_KEY, m ? "1" : "0"); } catch (e) {} };
+  const playing = () => !!ctx && ctx.state === "running" && !!timer;
+  function sync() {
+    if (!btn) return;
+    btn.textContent = playing() ? "Mute music" : "Play elevator music";
+  }
+  function build() {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const master = ctx.createGain(); master.gain.value = 0.9;
+    lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 2200;
+    const delay = ctx.createDelay(); delay.delayTime.value = BEAT * 0.75;
+    const fb = ctx.createGain(); fb.gain.value = 0.3;
+    lp.connect(master); lp.connect(delay); delay.connect(fb); fb.connect(delay); delay.connect(master);
+    master.connect(ctx.destination);
+  }
+  function start() {
+    if (isMuted()) { sync(); return; }
+    if (timer) { sync(); return; }
+    try {
+      if (!ctx) build();
+      ctx.resume().then(sync).catch(() => {});
+      nextT = ctx.currentTime + 0.1; barI = 0;
+      timer = setInterval(() => {
+        while (nextT < ctx.currentTime + 2) { bar(ctx, lp, nextT, barI++); nextT += BEAT * 4; }
+        sync();
+      }, 400);
+    } catch (e) { /* no audio available, carry on silently */ }
+    sync();
+  }
+  function stop() {
+    if (timer) clearInterval(timer);
+    timer = null;
+    if (ctx) { try { ctx.close(); } catch (e) {} ctx = null; }
+    sync();
+  }
+  function attach(button) {
+    btn = button;
+    if (!btn) return;
+    btn.onclick = () => {
+      if (playing()) { setMuted(true); stop(); }
+      else { setMuted(false); if (ctx) stop(); start(); }
+    };
+    sync();
+  }
+  return { start, stop, attach, bar, BEAT };
+})();
 
 function beginLiveSession(lectureId, subject, title) {
   currentLectureId = lectureId;
@@ -1043,6 +1130,9 @@ function beginLiveSession(lectureId, subject, title) {
   document.getElementById("attCard").style.display = "none";
 
   document.getElementById("viewAttBtn").onclick = () => showAttendance(lectureId, title);
+
+  Music.attach(document.getElementById("musicBtn"));
+  Music.start();
 }
 
 /* A searchable, scrolling list box, the same look for Here and Absent. */
@@ -1172,10 +1262,43 @@ function wireManualSection(container, lectureId, lectureTitle, onSaved) {
   };
 }
 
+/* Pops each new student's name up on screen for a moment when they check in.
+   People who were already in when the screen opened don't pop up, and if a
+   crowd checks in at once the names go by faster. */
+const nameQueue = [];
+let nameShowing = false;
+function popName(name) {
+  nameQueue.push(name);
+  if (!nameShowing) nextName();
+}
+function nextName() {
+  let el = document.getElementById("nameToast");
+  if (!el) { el = document.createElement("div"); el.id = "nameToast"; document.body.appendChild(el); }
+  const name = nameQueue.shift();
+  if (name === undefined) { nameShowing = false; el.classList.remove("show"); return; }
+  nameShowing = true;
+  el.textContent = name;
+  el.classList.add("show");
+  const hold = nameQueue.length > 4 ? 700 : nameQueue.length > 1 ? 1200 : 2200;
+  setTimeout(() => {
+    el.classList.remove("show");
+    setTimeout(nextName, 260);
+  }, hold);
+}
+
 function watchCount(lectureId) {
   const countEl = document.getElementById("countNum");
+  let seen = null; // ids already counted, filled by the first snapshot
   return db.collection("attendance").where("lectureId", "==", lectureId)
     .onSnapshot(async (snap) => {
+      const nowIds = new Set(), fresh = [];
+      snap.forEach(d => {
+        const x = d.data();
+        nowIds.add(d.id);
+        if (seen && !seen.has(d.id) && !x.manual) fresh.push(x.name || "");
+      });
+      seen = nowIds;
+      fresh.forEach(n => { if (n) popName(n); });
       countEl.textContent = snap.size;
       try {
         const rosterSnap = await db.collection("roster").get();
