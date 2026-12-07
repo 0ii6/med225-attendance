@@ -1,0 +1,83 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() { return request.auth != null; }
+    function isStaff() { return isSignedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous'; }
+    function isLeader() {
+      return isStaff()
+        && exists(/databases/$(database)/documents/staff/$(request.auth.uid))
+        && get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.role == 'leader';
+    }
+
+    // A phone gets 1 check-in per lecture. A check-in is allowed only if
+    // this phone's lock for the lecture names the same student after the write.
+    function lockHolds(n) {
+      let p = /databases/$(database)/documents/deviceLocks/$(request.resource.data.lectureId + '__' + request.auth.uid + '__' + n);
+      return existsAfter(p) && getAfter(p).data.studentId == request.resource.data.studentId;
+    }
+
+    match /roster/{id} {
+      allow get: if isSignedIn();
+      allow list: if isStaff();
+      allow write: if isLeader();
+    }
+
+    match /activeCodes/{id} {
+      allow read: if isSignedIn();
+      allow write: if isLeader();
+    }
+
+    match /attendance/{id} {
+      allow get: if isSignedIn();
+      allow list: if isStaff();
+      allow create: if isSignedIn()
+        && id == request.resource.data.lectureId + '__' + request.resource.data.studentId
+        && (isStaff() || lockHolds('1'));
+      allow update: if false;
+      allow delete: if isLeader();
+    }
+
+    match /leftEarly/{id} {
+      allow get, list: if isStaff();
+      allow write: if isLeader();
+    }
+
+    match /deviceLocks/{id} {
+      allow get: if isSignedIn();
+      allow list: if isStaff();
+      allow create: if isSignedIn()
+        && request.resource.data.uid == request.auth.uid
+        && id == request.resource.data.lectureId + '__' + request.auth.uid + '__1';
+      allow update: if false;
+      allow delete: if isLeader();
+    }
+
+    match /warnings/{id} {
+      allow get: if isSignedIn();
+      allow list: if isStaff();
+      allow write: if isLeader();
+    }
+
+    match /blockWeights/{id} {
+      allow get, list: if isSignedIn();
+      allow write: if isLeader();
+    }
+
+    match /lectures/{id} {
+      allow read: if isStaff();
+      allow write: if isLeader();
+    }
+
+    match /auditLog/{id} {
+      allow read: if isStaff();
+      allow create: if isLeader();
+      allow update, delete: if false;
+    }
+
+    match /staff/{id} {
+      allow get: if isSignedIn() && request.auth.uid == id;
+      allow list, write: if false;
+    }
+  }
+}
