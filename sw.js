@@ -1,12 +1,13 @@
 /* Keeps the app opening on weak or dropped wifi. It stores the page and the
    libraries it needs. It never touches the database traffic, so check-ins
    are always judged live by the server. Bump VERSION to force an update. */
-const VERSION = "att-v1";
+const VERSION = "att-v2";
 const SHELL = ["./", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 const LIBS = [
   "https://www.gstatic.com/firebasejs/10.13.0/firebase-app-compat.js",
   "https://www.gstatic.com/firebasejs/10.13.0/firebase-auth-compat.js",
   "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore-compat.js",
+  "https://www.gstatic.com/firebasejs/10.13.0/firebase-app-check-compat.js",
   "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js",
   "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"
 ];
